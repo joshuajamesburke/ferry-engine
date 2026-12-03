@@ -81,6 +81,14 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// Versions before 0.4.1 stored conversations and messages that came without
+	// an ID, all under the same empty one. They're fetched again properly.
+	if _, err := db.Exec(`
+		DELETE FROM messages WHERE id = '' OR conversation_id = '';
+		DELETE FROM conversations WHERE id = '';`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("remove rows without an ID: %w", err)
+	}
 	return &Store{db: db}, nil
 }
 

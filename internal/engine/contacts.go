@@ -182,7 +182,7 @@ func (e *Engine) startConversation(ctx context.Context, numbers []string, groupN
 		return model.Conversation{}, phoneError(err)
 	}
 	conv := resp.GetConversation()
-	if conv.GetConversationID() == "" {
+	if !convert.FillConversationIDs(conv) {
 		return model.Conversation{}, rpc.Errorf(rpc.CodePhoneRejected, "Your phone couldn't start that conversation.")
 	}
 	return e.storeConversation(ctx, conv), nil

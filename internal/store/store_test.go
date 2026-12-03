@@ -183,3 +183,34 @@ func TestFolders(t *testing.T) {
 		t.Errorf("spam after moving one out = %v", got)
 	}
 }
+
+func TestOpenRemovesRowsWithoutAnID(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "a"} {
+		if err := s.UpsertConversation(ctx, model.Conversation{ID: id, LastTS: 1}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpsertMessage(ctx, model.Message{ID: "m" + id, ConversationID: id, TS: 1}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if list, _ := s.ListConversations(ctx, 10); len(list) != 1 || list[0].ID != "a" {
+		t.Fatalf("conversations: %+v", list)
+	}
+	if n, _ := s.CountMessages(ctx, ""); n != 0 {
+		t.Fatalf("%d messages without a conversation left", n)
+	}
+	if n, _ := s.CountMessages(ctx, "a"); n != 1 {
+		t.Fatalf("real message removed")
+	}
+}

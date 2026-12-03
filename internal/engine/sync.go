@@ -20,6 +20,8 @@ const (
 	syncConversationCount = 100 // conversations listed on each sync
 	syncRecentCount       = 30  // conversations whose recent messages we prefetch
 	syncMessageCount      = 30  // messages fetched per conversation
+	catchUpPageCount      = 50  // messages per extra page, when more than that were missed
+	catchUpMaxPages       = 10
 )
 
 // fullSync refreshes the conversation list, then fetches recent messages for
@@ -63,7 +65,7 @@ func (e *Engine) fullSync(ctx context.Context) {
 	var jobs []job
 	for i, c := range resp.GetConversations() {
 		mc := e.storeConversation(ctx, c)
-		if i >= syncRecentCount || mc.Archived {
+		if i >= syncRecentCount || mc.Archived || mc.ID == "" {
 			continue
 		}
 		synced, _ := e.store.MessagesSyncedTS(ctx, mc.ID)
@@ -85,7 +87,8 @@ func (e *Engine) fullSync(ctx context.Context) {
 	e.log.Info().Int("conversations", len(resp.GetConversations())).Int("refreshed", len(jobs)).Msg("sync finished")
 }
 
-// fetchRecent pulls the newest messages of one conversation from the phone.
+// fetchRecent pulls the newest messages of one conversation from the phone,
+// going back to where the last fetch ended so a long gap leaves no hole.
 func (e *Engine) fetchRecent(ctx context.Context, convID string, count int) error {
 	if _, busy := e.fetching.LoadOrStore(convID, struct{}{}); busy {
 		return nil
@@ -95,19 +98,46 @@ func (e *Engine) fetchRecent(ctx context.Context, convID string, count int) erro
 	if cli == nil {
 		return rpc.Errorf(rpc.CodeNotConnected, "Not connected to your phone.")
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	resp, err := cli.FetchMessages(callCtx, convID, int64(count), nil)
-	cancel()
-	if err != nil {
-		return err
-	}
-	for _, m := range resp.GetMessages() {
-		e.storeMessage(ctx, m, false)
+	synced, _ := e.store.MessagesSyncedTS(ctx, convID)
+	var cursor *gmproto.Cursor
+	for page := 0; page < catchUpMaxPages; page++ {
+		callCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		resp, err := cli.FetchMessages(callCtx, convID, int64(count), cursor)
+		cancel()
+		if err != nil {
+			return err
+		}
+		for _, m := range resp.GetMessages() {
+			e.storeMessage(ctx, m, false)
+		}
+		if cursor = nextCatchUpPage(resp.GetMessages(), cursor, synced); cursor == nil {
+			break
+		}
+		count = catchUpPageCount
 	}
 	if conv, _, err := e.store.GetConversation(ctx, convID); err == nil {
 		_ = e.store.SetMessagesSyncedTS(ctx, convID, conv.LastTS)
 	}
 	return nil
+}
+
+// nextCatchUpPage is where to continue after a page of messages, or nil once
+// they reach back to synced, the time of the last fetch (0: never fetched).
+func nextCatchUpPage(page []*gmproto.Message, prev *gmproto.Cursor, synced int64) *gmproto.Cursor {
+	var oldest *gmproto.Message
+	for _, m := range page {
+		if convert.FillMessageIDs(m) && (oldest == nil || m.GetTimestamp() < oldest.GetTimestamp()) {
+			oldest = m
+		}
+	}
+	if oldest == nil || synced == 0 {
+		return nil
+	}
+	ts := convert.MicroToMilli(oldest.GetTimestamp())
+	if ts <= synced || (prev != nil && ts >= prev.LastItemTimestamp) {
+		return nil
+	}
+	return &gmproto.Cursor{LastItemID: oldest.GetMessageID(), LastItemTimestamp: ts}
 }
 
 // loadOlder fetches the page of messages before the oldest one we have.
@@ -142,7 +172,13 @@ func (e *Engine) loadOlder(ctx context.Context, convID string, count int) (int, 
 	return added, len(resp.GetMessages()) > 0 && added > 0, nil
 }
 
+// storeConversation returns a conversation with an empty ID, and stores
+// nothing, if the phone didn't say which conversation it is.
 func (e *Engine) storeConversation(ctx context.Context, c *gmproto.Conversation) model.Conversation {
+	if !convert.FillConversationIDs(c) {
+		e.log.Warn().Msg("ignored a conversation without an ID")
+		return model.Conversation{}
+	}
 	mc := convert.Conversation(c)
 	if convert.IsHiddenConversation(c) {
 		mc.Archived = true
@@ -187,7 +223,7 @@ func (e *Engine) fetchSpam(ctx context.Context) {
 
 func (e *Engine) onConversation(ctx context.Context, c *gmproto.Conversation) {
 	mc := e.storeConversation(ctx, c)
-	if mc.LatestMessageID == "" || mc.Archived {
+	if mc.ID == "" || mc.LatestMessageID == "" || mc.Archived {
 		return
 	}
 	// The message event usually arrives on its own right after. If it doesn't,
@@ -207,6 +243,10 @@ func (e *Engine) onConversation(ctx context.Context, c *gmproto.Conversation) {
 // (live events; syncs get fresh conversation records anyway). It reports
 // whether the message was stored.
 func (e *Engine) storeMessage(ctx context.Context, m *gmproto.Message, updatePreview bool) bool {
+	if !convert.FillMessageIDs(m) {
+		e.log.Warn().Msg("ignored a message without an ID")
+		return false
+	}
 	conv, _, convErr := e.store.GetConversation(ctx, m.GetConversationID())
 	isMe := func(id string) bool {
 		if e.isSelf(id) {
