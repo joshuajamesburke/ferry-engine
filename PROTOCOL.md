@@ -150,7 +150,7 @@ blocked) or `deleted` (the phone's trash).
 | `status` | status object |
 | `session.changed` | `{session: string \| null}` |
 | `pair.finished` | `{}` |
-| `pair.failed` | `{code, message}`, where code is one of `wrong_emoji`, `cancelled`, `timeout`, `no_phone`, `phone_inactive`, `phone_not_responding`, `rejected`, `offline`, `unknown` |
+| `pair.failed` | `{code, message}`, where code is one of `wrong_emoji`, `cancelled`, `timeout`, `no_phone`, `no_account_pairing`, `phone_inactive`, `phone_not_responding`, `rejected`, `offline`, `unknown` |
 | `conversation.upsert` | `{conversation}` |
 | `message.upsert` | `{message}` |
 | `message.delete` | `{conversation_id, message_id}` |

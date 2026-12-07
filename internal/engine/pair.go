@@ -221,7 +221,9 @@ func startFailure(err error) pairFailure {
 	case isOffline(err):
 		return offlineFailure
 	case errors.Is(err, libgm.ErrNoDevicesFound):
-		return pairFailure{"no_phone", "No phone with Google Messages was found for this Google account. On your phone, open Google Messages and make sure it uses the same account."}
+		// Usually Google Messages is set to pair by QR code. The sign-in is
+		// fine, so the app keeps it for Try Again.
+		return pairFailure{"no_account_pairing", "Google didn’t find a phone set up to pair with this Google account."}
 	case errors.Is(err, libgm.ErrPhoneInactive):
 		return pairFailure{"phone_inactive", "Google hasn't seen your phone recently. Open Google Messages on your phone and try again."}
 	case errors.Is(err, libgm.ErrPairingInitTimeout):
